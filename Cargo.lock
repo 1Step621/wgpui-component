@@ -2492,7 +2492,7 @@ dependencies = [
 [[package]]
 name = "gpui-ce"
 version = "1.0.0"
-source = "git+https://github.com/1Step621/WGPUI?rev=187f446db2ae7c3f4754234e7ac496e877a0ca2a#187f446db2ae7c3f4754234e7ac496e877a0ca2a"
+source = "git+https://github.com/1Step621/WGPUI?rev=fa2765193dc937742647570bb378908fdcd4bb7a#fa2765193dc937742647570bb378908fdcd4bb7a"
 dependencies = [
  "anyhow",
  "arboard",
@@ -7457,7 +7457,7 @@ dependencies = [
  "env_logger",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
- "gpui-ce 1.0.0 (git+https://github.com/1Step621/WGPUI?rev=187f446db2ae7c3f4754234e7ac496e877a0ca2a)",
+ "gpui-ce 1.0.0 (git+https://github.com/1Step621/WGPUI?rev=fa2765193dc937742647570bb378908fdcd4bb7a)",
  "gpui_sum_tree",
  "html5ever 0.39.0",
  "image",

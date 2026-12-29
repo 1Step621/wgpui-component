@@ -122,7 +122,7 @@ fn bake_swatches(key: BakeKey, cell: f32, gap: f32, colors: &[Vec<Hsla>]) -> Opt
                         * overlap(y, top + scale, bottom - scale);
                     let border_coverage = outer - inner;
                     let mix = |a: f32, b: f32| a * fill.a * inner + b * border.a * border_coverage;
-                    put_bgra(
+                    put_premultiplied(
                         &mut out,
                         (y * key.width_px + x) as usize,
                         mix(fill.r, border.r),
@@ -200,19 +200,18 @@ fn local_geometry(bounds: Bounds<Pixels>, geometry: PickerGeometry) -> PickerGeo
     }
 }
 
-/// Write one premultiplied BGRA pixel (the byte order `RenderImage` expects).
+/// The picker composites in premultiplied color. WGPUI samples straight
+/// RGBA from its sprite atlas and applies alpha during rendering.
 #[inline]
-fn put_bgra(out: &mut [u8], index: usize, r: f32, g: f32, b: f32, a: f32) {
-    let o = index * 4;
-    out[o] = (clamp01(b) * 255.0 + 0.5) as u8;
-    out[o + 1] = (clamp01(g) * 255.0 + 0.5) as u8;
-    out[o + 2] = (clamp01(r) * 255.0 + 0.5) as u8;
-    out[o + 3] = (clamp01(a) * 255.0 + 0.5) as u8;
+fn put_premultiplied(out: &mut [u8], index: usize, r: f32, g: f32, b: f32, a: f32) {
+    let scale = if a > 0.0 { a.recip() } else { 0.0 };
+    let rgba = [r * scale, g * scale, b * scale, a];
+    let bytes = rgba.map(|channel| (clamp01(channel) * 255.0 + 0.5) as u8);
+    out[index * 4..][..4].copy_from_slice(&bytes);
 }
 
-fn to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
-    // `RgbaImage` is only the byte container here; `RenderImage` frames are BGRA.
-    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+fn to_render_image(width: u32, height: u32, rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
     Some(Arc::new(gpui::RenderImage::new(smallvec::smallvec![
         image::Frame::new(buffer)
     ])))
@@ -264,7 +263,7 @@ fn bake_wheel(width_px: u32, height_px: u32, scale: f32, g: PickerGeometry) -> O
                 }
             }
             if ca > 0.0 {
-                put_bgra(&mut out, (y * width_px + x) as usize, cr, cg, cb, ca);
+                put_premultiplied(&mut out, (y * width_px + x) as usize, cr, cg, cb, ca);
             }
         }
     }
@@ -335,7 +334,7 @@ fn bake_triangle(
             let v = clamp01(wa + wb);
             let s = if v <= 0.0001 { 0.0 } else { clamp01(wa / v) };
             let (r, g, b_) = hsv_to_rgb(hue, s, v);
-            put_bgra(
+            put_premultiplied(
                 &mut out,
                 (y * w + x) as usize,
                 r * coverage,
@@ -566,7 +565,7 @@ fn bake_checkerboard(key: BakeKey) -> Option<Baked> {
             let col = (((x as f32 + 0.5) / scale) / CHECKER_CELL_SIZE) as u32;
             let row = (((y as f32 + 0.5) / scale) / CHECKER_CELL_SIZE) as u32;
             let value = if (col + row) % 2 == 0 { 0.30 } else { 0.18 };
-            put_bgra(
+            put_premultiplied(
                 &mut out,
                 (y * key.width_px + x) as usize,
                 value,
@@ -719,11 +718,10 @@ mod bake_tests {
                 if let Some(directory) = std::env::var_os("PULSAR_PICKER_PREVIEW_DIR") {
                     let mut bytes = warmup.image.as_bytes(0).unwrap().to_vec();
                     for pixel in bytes.chunks_exact_mut(4) {
-                        pixel.swap(0, 2);
                         let alpha = pixel[3] as f32 / 255.0;
                         for channel in &mut pixel[..3] {
-                            // Composite the premultiplied pixel over neutral gray.
-                            *channel = (*channel as f32 + 32.0 * (1.0 - alpha)).round() as u8;
+                            *channel =
+                                (*channel as f32 * alpha + 32.0 * (1.0 - alpha)).round() as u8;
                         }
                         pixel[3] = 255;
                     }
@@ -773,11 +771,10 @@ mod bake_tests {
         }
     }
 
-    /// Read a premultiplied BGRA pixel back as straight (r, g, b, a) bytes.
     fn pixel(baked: &Baked, x: u32, y: u32, width_px: u32) -> (u8, u8, u8, u8) {
         let bytes = baked.image.as_bytes(0).unwrap();
         let o = ((y * width_px + x) * 4) as usize;
-        (bytes[o + 2], bytes[o + 1], bytes[o], bytes[o + 3])
+        (bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3])
     }
 
     #[test]

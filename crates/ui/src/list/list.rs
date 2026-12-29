@@ -277,6 +277,9 @@ where
 
                 self.set_querying(true, window, cx);
                 let search = self.delegate.perform_search(&text, window, cx);
+                // IME may clear and recommit the same text before the search task runs.
+                // Deduplicate against the latest request, even while it is pending.
+                self.last_query = Some(text);
 
                 if self.rows_cache.len() > 0 {
                     self._set_selected_index(Some(IndexPath::default()), window, cx);
@@ -290,7 +293,6 @@ where
 
                     _ = this.update_in(window, |this, _, _| {
                         this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-                        this.last_query = Some(text);
                     });
 
                     // Always wait 100ms to avoid flicker

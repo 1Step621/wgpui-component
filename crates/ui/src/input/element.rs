@@ -222,7 +222,7 @@ impl TextElement {
                     viewport_bounds.size.width - line_number_width - RIGHT_MARGIN - cursor_pos.x
                 } else if scroll_offset.x + cursor_pos.x < px(0.) {
                     // cursor is out of left
-                    scroll_offset.x - cursor_pos.x
+                    -cursor_pos.x
                 } else {
                     scroll_offset.x
                 };
@@ -946,13 +946,6 @@ impl Element for TextElement {
             style.size.height =
                 (line_height * rows as f32 + BOTTOM_MARGIN_ROWS * line_height).into();
             style.min_size.height = line_height.into();
-            // Preserve a true horizontal scroll extent. The first frame has
-            // no measured longest line yet, so retain the parent-relative
-            // width until prepaint publishes a concrete document width.
-            if state.scroll_size.width > px(0.) {
-                style.size.width = state.scroll_size.width.into();
-                style.min_size.width = relative(1.).into();
-            }
         } else if state.mode.is_multi_line() {
             style.flex_grow = 1.0;
             style.size.height = relative(1.).into();
@@ -1133,27 +1126,38 @@ impl Element for TextElement {
         };
 
         let mut longest_line_width = wrap_width.unwrap_or(px(0.));
-        if is_multi_line && !is_soft_wrap && lines.len() > 1 {
+        if is_multi_line && !is_soft_wrap && !lines.is_empty() {
             let state = self.state.read(cx);
             let longest_row = state.text_wrapper.longest_row.row;
-            let longtest_line: SharedString = state.text.slice_line(longest_row).to_string().into();
-            longest_line_width = window
-                .text_system()
-                .shape_line(
-                    longtest_line.clone(),
-                    font_size,
-                    &[TextRun {
-                        len: longtest_line.len(),
-                        font: style.font(),
-                        color: gpui::black().into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                        letter_spacing: None,
-                    }],
-                    wrap_width,
-                )
-                .width;
+            // Use shaped widths, including single-line documents. Byte length
+            // alone does not tell us which visible row is widest.
+            longest_line_width = lines
+                .iter()
+                .map(|line| line.longest_width)
+                .fold(px(0.), Pixels::max);
+            if !visible_range.contains(&longest_row) {
+                let longest_line: SharedString =
+                    state.text.slice_line(longest_row).to_string().into();
+                longest_line_width = longest_line_width.max(
+                    window
+                        .text_system()
+                        .shape_line(
+                            longest_line.clone(),
+                            font_size,
+                            &[TextRun {
+                                len: longest_line.len(),
+                                font: style.font(),
+                                color: gpui::black().into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                                letter_spacing: None,
+                            }],
+                            wrap_width,
+                        )
+                        .width,
+                );
+            }
         }
 
         // Re-read state after the layout_lines call
@@ -1165,13 +1169,13 @@ impl Element for TextElement {
             .half()
             .max(BOTTOM_MARGIN_ROWS * line_height);
         let scroll_size = size(
-            if longest_line_width + line_number_width + RIGHT_MARGIN > bounds.size.width {
-                longest_line_width + line_number_width + RIGHT_MARGIN
+            longest_line_width + line_number_width + RIGHT_MARGIN,
+            if native_editor_scroll {
+                bounds.size.height.max(viewport_bounds.size.height)
             } else {
-                longest_line_width
+                (total_wrapped_lines as f32 * line_height + empty_bottom_height)
+                    .max(bounds.size.height)
             },
-            (total_wrapped_lines as f32 * line_height + empty_bottom_height)
-                .max(bounds.size.height),
         );
 
         let mut last_layout = LastLayout {
@@ -1227,10 +1231,14 @@ impl Element for TextElement {
         let state = self.state.read(cx);
         let line_numbers = if state.mode.line_number() {
             let mut line_numbers = vec![];
+            let theme = &cx.theme().highlight_theme.style;
             let other_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: cx.theme().muted_foreground.into(),
+                color: theme
+                    .editor_line_number
+                    .unwrap_or(cx.theme().muted_foreground)
+                    .into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -1239,7 +1247,10 @@ impl Element for TextElement {
             let current_line_runs = vec![TextRun {
                 len: line_number_len,
                 font: style.font(),
-                color: cx.theme().foreground.into(),
+                color: theme
+                    .editor_active_line_number
+                    .unwrap_or(cx.theme().foreground)
+                    .into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -1546,7 +1557,9 @@ impl Element for TextElement {
         // Paint blinking cursor
         if focused && show_cursor {
             if let Some(mut cursor_bounds) = prepaint.cursor_bounds.take() {
-                cursor_bounds.origin.y += prepaint.cursor_scroll_offset.y;
+                if !self.state.read(cx).uses_native_editor_scroll() {
+                    cursor_bounds.origin.y += prepaint.cursor_scroll_offset.y;
+                }
                 window.paint_quad(fill(cursor_bounds, cx.theme().caret));
             }
         }
@@ -1563,7 +1576,7 @@ impl Element for TextElement {
                 Bounds {
                     origin: input_bounds.origin,
                     size: size(
-                        prepaint.last_layout.line_number_width - LINE_NUMBER_RIGHT_MARGIN,
+                        prepaint.last_layout.line_number_width,
                         input_bounds.size.height,
                     ),
                 },

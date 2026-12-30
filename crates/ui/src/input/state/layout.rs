@@ -145,7 +145,7 @@ impl InputState {
             let delta = event.delta.pixel_delta(line_height);
             let mut offset = self.scroll_handle.offset();
             // Swap y and x for horizontal scroll
-            offset.x += delta.y;
+            offset.x += if delta.x == px(0.) { delta.y } else { delta.x };
             self.update_scroll_offset(Some(offset), cx);
         } else {
             let delta = event.delta.pixel_delta(line_height);
@@ -191,9 +191,7 @@ impl InputState {
         let Some(last_layout) = self.last_layout.as_ref() else {
             return;
         };
-        let Some(bounds) = self.last_bounds.as_ref() else {
-            return;
-        };
+        let bounds = &self.input_bounds;
 
         let mut scroll_offset = self.scroll_handle.offset();
         let line_height = last_layout.line_height;
@@ -271,20 +269,13 @@ impl InputState {
         // input_bounds.origin is the element's fixed position in window space (no scroll)
         // bounds.origin includes the scroll offset applied during rendering
 
-        // The mouse position relative to the element (not scrolled)
-        let element_relative_position =
-            position - self.input_bounds.origin - point(line_number_width, px(0.));
-
-        // Now we need to find which line this corresponds to
-        // The visible_top is already relative to the scroll, so we work in "content space"
-        // where y=0 is the start of the content (before any scrolling)
-
-        // Get the scroll offset to convert element coords to content coords
-        let scroll_y = self.scroll_handle.offset().y;
-
-        // Content-relative position (where y=0 is top of first line)
-        // When scrolled down, scroll_y is negative, so subtracting it adds the scroll amount
-        let content_y = element_relative_position.y - scroll_y;
+        // The gutter stays fixed while the document scrolls underneath it.
+        let content = position - self.input_bounds.origin - self.scroll_handle.offset();
+        let content_x = if position.x < self.input_bounds.left() + line_number_width {
+            px(0.)
+        } else {
+            content.x - line_number_width
+        };
 
         let mut index = last_layout.visible_range_offset.start;
         // y_offset tracks position in content space (starts at 0 for first visible line in content)
@@ -302,8 +293,8 @@ impl InputState {
 
             // Adjust for visible_top offset
             let line_y_in_content = last_layout.visible_top + line_origin.y;
-            let relative_y = content_y - line_y_in_content;
-            let pos = point(element_relative_position.x - line_origin.x, relative_y);
+            let relative_y = content.y - line_y_in_content;
+            let pos = point(content_x - line_origin.x, relative_y);
 
             let Some(line_layout) = last_layout.lines.get(ix) else {
                 if relative_y < line_height {

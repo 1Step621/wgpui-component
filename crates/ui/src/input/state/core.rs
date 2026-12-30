@@ -1192,7 +1192,20 @@ impl Render for InputState {
                     .when(self.mode.is_multi_line(), |this| this.h_full())
                     .flex_grow()
             })
-            .when(native_editor_scroll, |this| this.h_auto())
+            .when(native_editor_scroll, |this| {
+                // The viewport measures its immediate child, not the text grandchild.
+                this.h_auto()
+                    .min_w_full()
+                    .w(self.scroll_size.width)
+                    .flex_shrink_0()
+                    .on_scroll_wheel(cx.listener(|state, event: &ScrollWheelEvent, window, cx| {
+                        if event.modifiers.shift
+                            && event.delta.pixel_delta(window.line_height()).x == px(0.)
+                        {
+                            state.on_scroll_wheel(event, window, cx);
+                        }
+                    }))
+            })
             .when(!native_editor_scroll, |this| this.overflow_x_hidden())
             .map(|this| {
                 let text =

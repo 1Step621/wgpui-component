@@ -186,6 +186,8 @@ impl TextInput {
         let is_code_editor = state.mode.is_code_editor();
         let native_editor_scroll = state.uses_native_editor_scroll();
         let show_minimap = state.show_minimap && is_code_editor;
+        let horizontal_overflow =
+            native_editor_scroll && state.scroll_size.width > state.input_bounds.size.width;
 
         // The old editor translated each visible row itself. That made a
         // wheel tick invalidate, prepaint and record every text primitive.
@@ -195,21 +197,25 @@ impl TextInput {
         let editor_surface: AnyElement = if native_editor_scroll {
             div()
                 .id(("code-editor-viewport", input_state.entity_id()))
-                .relative()
-                .size_full()
+                .absolute()
+                .inset_0()
                 .overflow_scroll()
                 .track_scroll(&state.scroll_handle)
-                .layer_keyed((
-                    "code-editor-document",
-                    input_state.entity_id(),
-                    state.render_revision(),
-                ))
-                .layer_with_policy(LayerPolicy {
-                    // Enough rows for a normal wheel burst; the virtual text
-                    // element still lays out only this bounded range on a
-                    // refill, never the whole document.
-                    overdraw_margin: size(px(0.), px(320.)),
-                    ..Default::default()
+                // The gutter is painted in viewport coordinates. It must not
+                // translate with a cached layer during horizontal scrolling.
+                .when(!horizontal_overflow, |this| {
+                    this.layer_keyed((
+                        "code-editor-document",
+                        input_state.entity_id(),
+                        state.render_revision(),
+                    ))
+                    .layer_with_policy(LayerPolicy {
+                        // Enough rows for a normal wheel burst; the virtual text
+                        // element still lays out only this bounded range on a
+                        // refill, never the whole document.
+                        overdraw_margin: size(px(0.), px(320.)),
+                        ..Default::default()
+                    })
                 })
                 .child(input_state.clone())
                 .into_any_element()
@@ -236,7 +242,7 @@ impl TextInput {
                     );
 
                     let mut container = if is_code_editor {
-                        // Code editor: no generic scrollbar — custom ones are painted below.
+                        // Code editors reserve the right edge for the minimap and vertical bar.
                         this.relative()
                     } else {
                         // Non-code inputs keep the standard scrollbar.
@@ -279,6 +285,28 @@ impl TextInput {
                             state.editor_scrollbar_drag.clone(),
                             minimap_w,
                         ));
+
+                        if horizontal_overflow {
+                            let right = minimap_w + Scrollbar::width();
+                            container = container.child(
+                                div()
+                                    .absolute()
+                                    .left(left)
+                                    .right(right)
+                                    .bottom(px(0.))
+                                    .h(Scrollbar::width())
+                                    .child(
+                                        Scrollbar::horizontal(
+                                            &state.scroll_state,
+                                            &state.scroll_handle,
+                                        )
+                                        .scroll_size(size(
+                                            state.scroll_size.width - left - right,
+                                            state.scroll_size.height,
+                                        )),
+                                    ),
+                            );
+                        }
 
                         // Minimap (only when enabled)
                         #[cfg(not(target_family = "wasm"))]

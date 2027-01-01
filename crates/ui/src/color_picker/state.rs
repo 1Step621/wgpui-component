@@ -23,7 +23,7 @@ pub struct ColorPickerState {
     pub(crate) value_channel: f32,
     pub(crate) alpha: f32,
     pub(crate) recent_colors: Vec<Hsla>,
-    pending_recent_color: Option<Hsla>,
+    pending_color: Option<Hsla>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -44,28 +44,26 @@ impl ColorPickerState {
                     let value = state.read(cx).value();
                     // `cx.emit` is delivered at effect flush, after
                     // `syncing_inputs` has been reset — so programmatic
-                    // writes from `update_value` land here looking like
+                    // writes from `sync_value` land here looking like
                     // user edits. Applying them would re-derive hue from
                     // the 8-bit hex text and rotate the ring (#104).
                     if this.is_hex_echo(value.as_str()) {
                         return;
                     }
                     if let Some(color) = parse_color_code(value.as_str()) {
-                        this.apply_external_color(color, true, window, cx);
+                        this.apply_external_color(color, window, cx);
                     }
                 }
                 InputEvent::PressEnter { .. } => {
                     let val = this.state.read(cx).value();
                     if let Some(color) = parse_color_code(&val) {
-                        this.open = false;
                         if !this.is_hex_echo(val.as_str()) {
-                            this.apply_external_color(color, true, window, cx);
+                            this.apply_external_color(color, window, cx);
                         }
-                        this.commit_recent_color(cx);
-                        cx.notify();
+                        this.set_open(false, cx);
                     }
                 }
-                InputEvent::Blur if this.active_drag.is_none() => this.commit_recent_color(cx),
+                InputEvent::Blur if this.active_drag.is_none() => this.commit_color(cx),
                 _ => {}
             },
         )];
@@ -76,12 +74,12 @@ impl ColorPickerState {
                 &input_state,
                 window,
                 move |this, _state, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Change => this.apply_numeric_input(channel, false, window, cx),
+                    InputEvent::Change => this.apply_numeric_input(channel, window, cx),
                     InputEvent::PressEnter { .. } => {
-                        this.apply_numeric_input(channel, true, window, cx);
-                        this.commit_recent_color(cx);
+                        this.apply_numeric_input(channel, window, cx);
+                        this.commit_color(cx);
                     }
-                    InputEvent::Blur if this.active_drag.is_none() => this.commit_recent_color(cx),
+                    InputEvent::Blur if this.active_drag.is_none() => this.commit_color(cx),
                     _ => {}
                 },
             ));
@@ -114,7 +112,7 @@ impl ColorPickerState {
             value_channel: 1.0,
             alpha: 1.0,
             recent_colors: Vec::new(),
-            pending_recent_color: None,
+            pending_color: None,
             _subscriptions,
         }
     }
@@ -128,7 +126,8 @@ impl ColorPickerState {
 
     /// Set current color value.
     pub fn set_value(&mut self, value: Hsla, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_external_color(value, false, window, cx);
+        self.sync_hsva_from_color(value);
+        self.sync_value(value, window, cx);
     }
 
     /// Get current color value.
@@ -136,33 +135,30 @@ impl ColorPickerState {
         self.value
     }
 
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        if !open {
+            self.palette_switcher_open = false;
+            self.active_drag = None;
+            self.triangle_drag_hue_lock = None;
+            self.commit_color(cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn on_escape(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             cx.propagate();
         }
-
-        self.open = false;
-        self.palette_switcher_open = false;
-        self.commit_recent_color(cx);
-        cx.notify();
+        self.set_open(false, cx);
     }
 
     pub(crate) fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        if !self.open {
-            self.palette_switcher_open = false;
-            self.commit_recent_color(cx);
-        }
-        cx.notify();
+        self.set_open(!self.open, cx);
     }
 
     pub(crate) fn toggle_picker(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        if !self.open {
-            self.palette_switcher_open = false;
-            self.commit_recent_color(cx);
-        }
-        cx.notify();
+        self.set_open(!self.open, cx);
     }
 
     pub(crate) fn toggle_palette_switcher(
@@ -197,7 +193,7 @@ impl ColorPickerState {
         self.alpha = a;
     }
 
-    /// True if `text` is exactly the hex string `update_value` last wrote
+    /// True if `text` is exactly the hex string `sync_value` last wrote
     /// into the hex input — i.e. a deferred echo of our own programmatic
     /// sync rather than a user edit.
     fn is_hex_echo(&self, text: &str) -> bool {
@@ -212,9 +208,10 @@ impl ColorPickerState {
     }
 
     /// Remember the final user-selected color, not intermediate previews or host updates.
-    pub(crate) fn commit_recent_color(&mut self, cx: &mut Context<Self>) {
-        if let Some(color) = self.pending_recent_color.take() {
+    fn commit_color(&mut self, cx: &mut Context<Self>) {
+        if let Some(color) = self.pending_color.take() {
             self.push_recent_color(color);
+            cx.emit(ColorPickerEvent::Commit);
             cx.notify();
         }
     }
@@ -256,7 +253,6 @@ impl ColorPickerState {
         &mut self,
         target: PickerDragTarget,
         position: Point<Pixels>,
-        emit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -285,7 +281,7 @@ impl ColorPickerState {
                 self.hue =
                     ((angle + std::f32::consts::FRAC_PI_2) / std::f32::consts::TAU).rem_euclid(1.0);
                 let color = hsva_to_hsla(self.hue, self.saturation, self.value_channel, self.alpha);
-                self.update_value(Some(color), emit, window, cx);
+                self.change_value(color, window, cx);
             }
             PickerDragTarget::Triangle => {
                 // No distance guard — clamp_point_to_triangle handles out-of-bounds.
@@ -297,12 +293,12 @@ impl ColorPickerState {
                 let v = clamp01(w_h + w_w);
                 let s = if v <= 0.0001 { 0.0 } else { clamp01(w_h / v) };
 
-                // Set HSV directly — update_value will not touch these.
+                // Set HSV directly — sync_value will not touch these.
                 self.hue = drag_hue;
                 self.saturation = s;
                 self.value_channel = v;
                 let color = hsva_to_hsla(drag_hue, s, v, self.alpha);
-                self.update_value(Some(color), emit, window, cx);
+                self.change_value(color, window, cx);
             }
             _ => {}
         }
@@ -312,7 +308,6 @@ impl ColorPickerState {
         &mut self,
         channel: PickerDragTarget,
         position: Point<Pixels>,
-        emit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -353,7 +348,7 @@ impl ColorPickerState {
         self.value_channel = v;
         self.alpha = rgba.a;
 
-        self.update_value(Some(rgba.into()), emit, window, cx);
+        self.change_value(rgba.into(), window, cx);
     }
 
     pub(crate) fn start_drag(
@@ -368,14 +363,7 @@ impl ColorPickerState {
             Some(PickerDragTarget::Triangle) => Some(self.hue),
             _ => None,
         };
-        if let Some(target) = self.active_drag {
-            match target {
-                PickerDragTarget::HueRing | PickerDragTarget::Triangle => {
-                    self.apply_picker_point(target, position, true, window, cx)
-                }
-                _ => self.apply_slider_point(target, position, true, window, cx),
-            }
-        }
+        self.drag_move(position, window, cx);
     }
 
     pub(crate) fn drag_move(
@@ -387,9 +375,9 @@ impl ColorPickerState {
         if let Some(target) = self.active_drag {
             match target {
                 PickerDragTarget::HueRing | PickerDragTarget::Triangle => {
-                    self.apply_picker_point(target, position, true, window, cx)
+                    self.apply_picker_point(target, position, window, cx)
                 }
-                _ => self.apply_slider_point(target, position, true, window, cx),
+                _ => self.apply_slider_point(target, position, window, cx),
             }
         }
     }
@@ -401,7 +389,7 @@ impl ColorPickerState {
         cx: &mut Context<Self>,
     ) {
         if self.active_drag.take().is_some() {
-            self.commit_recent_color(cx);
+            self.commit_color(cx);
         }
         self.triangle_drag_hue_lock = None;
         cx.notify();
@@ -424,13 +412,7 @@ impl ColorPickerState {
         }
     }
 
-    fn apply_numeric_input(
-        &mut self,
-        channel: usize,
-        emit: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_numeric_input(&mut self, channel: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.syncing_inputs {
             return;
         }
@@ -485,58 +467,40 @@ impl ColorPickerState {
             self.value_channel = v;
             self.alpha = rgba.a;
 
-            let color = rgba.into();
-            self.pending_recent_color = Some(color);
-            self.update_value(Some(color), emit, window, cx);
+            self.change_value(rgba.into(), window, cx);
         }
     }
 
-    /// Apply a color that came from outside the picker's own HSV state
-    /// (palette swatch, hex field, public set_value). Syncs HSV first, then
-    /// records the value. Internal drag/slider code must NOT use this.
-    pub(crate) fn apply_external_color(
-        &mut self,
-        color: Hsla,
-        emit: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Apply a single user choice from a swatch or an eyedropper.
+    pub fn pick_color(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_external_color(color, window, cx);
+        self.commit_color(cx);
+    }
+
+    fn apply_external_color(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_hsva_from_color(color);
-        self.update_value(Some(color), emit, window, cx);
+        self.change_value(color, window, cx);
     }
 
-    /// Update the current color, sync text inputs, and emit. Never touches
-    /// hue/saturation/value_channel/alpha — callers own those fields.
-    fn update_value(
-        &mut self,
-        value: Option<Hsla>,
-        emit: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.value = value;
-        self.hovered_color = value;
-        if emit {
-            self.pending_recent_color = value;
-        }
+    fn change_value(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_color = Some(color);
+        self.sync_value(color, window, cx);
+        cx.emit(ColorPickerEvent::Change(color));
+    }
+
+    // Host updates must leave an outstanding user choice intact until commit.
+    fn sync_value(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        self.value = Some(color);
+        self.hovered_color = Some(color);
         self.syncing_inputs = true;
         self.state.update(cx, |view, cx| {
-            if let Some(value) = value {
-                let hex = value.to_hex();
-                if view.value() != hex {
-                    view.set_value(hex, window, cx);
-                }
-            } else {
-                if !view.value().is_empty() {
-                    view.set_value("", window, cx);
-                }
+            let hex = color.to_hex();
+            if view.value() != hex {
+                view.set_value(hex, window, cx);
             }
         });
         self.sync_numeric_inputs(window, cx);
         self.syncing_inputs = false;
-        if emit {
-            cx.emit(ColorPickerEvent::Change(value));
-        }
         cx.notify();
     }
 }
@@ -581,7 +545,7 @@ mod tests {
             .update(cx, |picker, window, cx| {
                 picker.on_escape(&Cancel, window, cx);
                 assert!(picker.recent_colors.is_empty());
-                assert!(picker.pending_recent_color.is_none());
+                assert!(picker.pending_color.is_none());
             })
             .unwrap();
     }
@@ -695,7 +659,7 @@ mod tests {
         picker
             .update(cx, |picker, window, cx| {
                 picker.open = true;
-                picker.apply_external_color(rgb(0xff0000).into(), true, window, cx);
+                picker.apply_external_color(rgb(0xff0000).into(), window, cx);
                 picker.set_value(rgb(0x0000ff).into(), window, cx);
                 picker.on_confirm(&Confirm { secondary: false }, window, cx);
                 assert!(!picker.open);
